@@ -30,6 +30,7 @@ exportadas.
 | `/plataforma texto` | Buscar una plataforma que no salga entre las 30 más populares |
 | `/disponibles` | Pelis de tu watchlist que puedes ver ya, agrupadas por plataforma, más las gratis |
 | `/ranking` | Qué plataformas cubren más de tu watchlist, cuántas exclusivas tiene cada una de las tuyas y qué ganarías añadiendo otra |
+| `/buscar título` | Dónde ver cualquier peli o serie: suscripción, gratis, alquiler y compra, con ✅ en las tuyas. También vale escribir el título sin comando, y puedes añadir el año (`Aftersun 2022`) |
 | `/actualizar` | Recarga todo, sin usar la caché |
 | `/avisos on\|off` | Aviso diario (a `CHECK_TIME`) con lo que llega o se va |
 

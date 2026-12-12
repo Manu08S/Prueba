@@ -39,6 +39,8 @@ HELP = (
     "/plataforma <i>texto</i> — busca una que no salga en la lista\n"
     "/disponibles — qué puedes ver ya con lo que pagas\n"
     "/ranking — qué plataforma cubre más de tu watchlist\n"
+    "/buscar <i>título</i> — dónde ver cualquier peli o serie "
+    "(o escríbeme el título directamente)\n"
     "/actualizar — fuerza a recargar todo\n"
     "/avisos on|off — aviso diario de pelis que llegan o se van\n\n"
     "¿Watchlist privada o Letterboxd da problemas? Mándame el export "
@@ -330,6 +332,87 @@ async def on_document(update: Update, ctx):
                         "(Para volver a leerla de la web usa /usuario nombre.)")
 
 
+# ---------------- buscar una peli ----------------
+def where_to_watch(title: str, year: str, kind: str, d: dict, mine: list[str]) -> str:
+    def fmt(names):
+        names = sorted(names, key=lambda n: n not in mine)  # las tuyas primero
+        return ", ".join(("✅ " if n in mine else "") + esc(n) for n in names)
+
+    tipo = "📺" if kind == "tv" else "🎬"
+    lines = [f"{tipo} <b>{esc(title)}</b>" + (f" ({year})" if year else "")]
+    if d["flatrate"]:
+        have = [n for n in d["flatrate"] if n in mine]
+        lines.append(("\n🎉 <b>Puedes verla ya</b> en " + ", ".join(map(esc, have))) if have
+                     else "\nNo está en ninguna de tus plataformas.")
+        lines.append(f"\n<b>Suscripción:</b> {fmt(d['flatrate'])}")
+    else:
+        lines.append("\nNo está en ninguna plataforma de suscripción en España.")
+    if d["free"]:
+        lines.append(f"<b>Gratis:</b> {fmt(d['free'])}")
+    if d["rent"]:
+        lines.append(f"<b>Alquiler:</b> {fmt(d['rent'])}")
+    if d["buy"]:
+        lines.append(f"<b>Compra:</b> {fmt(d['buy'])}")
+    if d.get("link"):
+        lines.append(f'\n<a href="{html.escape(d["link"])}">Ver en TMDB/JustWatch</a>')
+    return "\n".join(lines)
+
+
+async def show_title(ctx, chat_id: int, kind: str, tmdb_id: int, others: list[dict], edit=None):
+    s = svc(ctx)
+    u = s.user(chat_id)
+    d = await s.tmdb.details(kind, tmdb_id, u["region"])
+    if not d:
+        text = "No he podido cargar esa peli."
+    else:
+        text = where_to_watch(d["title"], d["year"], kind, d, u["providers"])
+        if not u["providers"]:
+            text += "\n\n(Marca lo que pagas con /plataformas para ver ✅ en las tuyas.)"
+    kb = None
+    if others:
+        text += "\n\n¿No es esta? Prueba con:"
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton(
+            ("📺 " if o["kind"] == "tv" else "") + o["title"][:40] + (f" ({o['year']})" if o["year"] else ""),
+            callback_data=f"b:{o['kind']}:{o['id']}")] for o in others])
+    opts = dict(parse_mode=ParseMode.HTML, disable_web_page_preview=True, reply_markup=kb)
+    if edit:
+        await edit.edit_text(text, **opts)
+    else:
+        await ctx.bot.send_message(chat_id, text, **opts)
+
+
+async def do_search(update: Update, ctx, query: str):
+    query = query.strip()
+    if not query:
+        await update.effective_message.reply_text("Uso: /buscar título (puedes añadir el año)")
+        return
+    msg = await update.effective_message.reply_text(f"🔎 Buscando «{query}»…")
+    results = await svc(ctx).tmdb.search(query)
+    if not results:
+        await msg.edit_text(f"No encuentro nada con «{query}». Prueba con el título original.")
+        return
+    first, others = results[0], results[1:]
+    await show_title(ctx, update.effective_chat.id, first["kind"], first["id"], others, edit=msg)
+
+
+@guarded
+async def cmd_buscar(update: Update, ctx):
+    await do_search(update, ctx, " ".join(ctx.args))
+
+
+@guarded
+async def on_text(update: Update, ctx):
+    await do_search(update, ctx, update.effective_message.text)
+
+
+@guarded
+async def on_search_button(update: Update, ctx):
+    q = update.callback_query
+    await q.answer()
+    _, kind, tid = q.data.split(":")
+    await show_title(ctx, update.effective_chat.id, kind, int(tid), [])
+
+
 # ---------------- aviso diario ----------------
 async def daily_check(ctx: ContextTypes.DEFAULT_TYPE):
     s = svc(ctx)
@@ -366,6 +449,7 @@ async def post_init(app: Application):
     await app.bot.set_my_commands([
         ("disponibles", "Qué puedo ver con lo que pago"),
         ("ranking", "Qué plataforma cubre más"),
+        ("buscar", "Dónde ver una peli o serie"),
         ("plataformas", "Elegir plataformas que pago"),
         ("usuario", "Usuario de Letterboxd"),
         ("actualizar", "Recargar todo"),
@@ -392,7 +476,10 @@ def main():
     app.add_handler(CommandHandler("ranking", cmd_ranking))
     app.add_handler(CommandHandler("actualizar", cmd_actualizar))
     app.add_handler(CommandHandler("avisos", cmd_avisos))
+    app.add_handler(CommandHandler("buscar", cmd_buscar))
     app.add_handler(CallbackQueryHandler(on_provider_button, pattern=r"^p:"))
+    app.add_handler(CallbackQueryHandler(on_search_button, pattern=r"^b:"))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.add_handler(MessageHandler(filters.Document.ALL, on_document))
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 

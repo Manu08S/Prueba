@@ -56,8 +56,34 @@ class TMDB:
             "year": date[:4],
             "flatrate": names(["flatrate"]),
             "free": names(["free", "ads"]),
+            "rent": names(["rent"]),
+            "buy": names(["buy"]),
             "link": wp.get("link"),
         }
+
+    async def _search(self, query: str) -> list[dict]:
+        d = await self._get("/search/multi", query=query, include_adult="false")
+        out = []
+        for r in (d or {}).get("results", []):
+            if r.get("media_type") not in ("movie", "tv"):
+                continue
+            date = r.get("release_date") or r.get("first_air_date") or ""
+            out.append({"kind": r["media_type"], "id": r["id"],
+                        "title": r.get("title") or r.get("name") or "?", "year": date[:4]})
+        return out
+
+    async def search(self, query: str) -> list[dict]:
+        """Películas y series que coinciden con el texto. Acepta 'Título 2023'."""
+        query = query.strip()
+        results = await self._search(query)
+        # Si acaba en un año, probar también sin él (sin romper "Blade Runner 2049")
+        m = re.search(r"\s*\(?((?:19|20)\d{2})\)?$", query)
+        if m and m.start() > 0:
+            year = m.group(1)
+            exact = [r for r in await self._search(query[:m.start()]) if r["year"] == year]
+            seen = {(r["kind"], r["id"]) for r in exact}
+            results = exact + [r for r in results if (r["kind"], r["id"]) not in seen]
+        return results[:6]
 
     async def search_movie(self, name: str, year: str | None) -> int | None:
         for params in ({"query": name, "year": year} if year else None, {"query": name}):
