@@ -1,0 +1,401 @@
+import datetime as dt
+import html
+import logging
+import os
+import time
+from zoneinfo import ZoneInfo
+
+import httpx
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.constants import ParseMode
+from telegram.ext import (Application, ApplicationBuilder, CallbackQueryHandler,
+                          CommandHandler, ContextTypes, MessageHandler, filters)
+
+from db import DB
+from letterboxd import Letterboxd, LetterboxdError
+from service import Item, NeedUser, Service
+from tmdb import TMDB
+
+logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+log = logging.getLogger("bot")
+
+TOKEN = os.environ["TELEGRAM_TOKEN"]
+TMDB_KEY = os.environ["TMDB_API_KEY"]
+REGION = os.getenv("REGION", "ES").upper()
+LANGUAGE = os.getenv("LANGUAGE", "es-ES")
+TZ = ZoneInfo(os.getenv("TZ", "Europe/Madrid"))
+CHECK_TIME = os.getenv("CHECK_TIME", "10:00")
+DB_PATH = os.getenv("DB_PATH", "bot.db")
+ALLOWED = {int(x) for x in os.getenv("ALLOWED_CHAT_IDS", "").replace(" ", "").split(",") if x}
+
+TOP_PROVIDERS = 30
+MAX_MSG = 3900
+
+HELP = (
+    "🎬 <b>Watchlist × plataformas</b>\n\n"
+    "/usuario <i>nombre</i> — tu usuario de Letterboxd (watchlist pública)\n"
+    "/plataformas — marca las plataformas que pagas\n"
+    "/plataforma <i>texto</i> — busca una que no salga en la lista\n"
+    "/disponibles — qué puedes ver ya con lo que pagas\n"
+    "/ranking — qué plataforma cubre más de tu watchlist\n"
+    "/actualizar — fuerza a recargar todo\n"
+    "/avisos on|off — aviso diario de pelis que llegan o se van\n\n"
+    "¿Watchlist privada o Letterboxd da problemas? Mándame el export "
+    "(Letterboxd → Ajustes → Datos → Exportar) como .zip o watchlist.csv."
+)
+
+
+def svc(ctx: ContextTypes.DEFAULT_TYPE) -> Service:
+    return ctx.application.bot_data["svc"]
+
+
+def guarded(fn):
+    async def wrapper(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+        cid = update.effective_chat.id
+        if ALLOWED and cid not in ALLOWED:
+            if update.effective_message:
+                await update.effective_message.reply_text(
+                    f"Bot privado. Tu chat id es {cid} (añádelo a ALLOWED_CHAT_IDS).")
+            return
+        return await fn(update, ctx)
+    return wrapper
+
+
+def esc(s: str) -> str:
+    return html.escape(s, quote=False)
+
+
+def film_line(it: Item, extra: str = "") -> str:
+    name = esc(it.label)
+    link = f'<a href="{html.escape(it.url)}">{name}</a>' if it.url else name
+    return f"• {link}{extra}"
+
+
+def chunks(text: str) -> list[str]:
+    out, cur = [], ""
+    for line in text.split("\n"):
+        if len(cur) + len(line) + 1 > MAX_MSG:
+            out.append(cur)
+            cur = ""
+        cur += line + "\n"
+    if cur.strip():
+        out.append(cur)
+    return out
+
+
+async def send_long(msg_to_edit, chat_id, bot, text: str):
+    parts = chunks(text)
+    opts = dict(parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+    if msg_to_edit:
+        await msg_to_edit.edit_text(parts[0], **opts)
+        parts = parts[1:]
+    for p in parts:
+        await bot.send_message(chat_id, p, **opts)
+
+
+async def run_sync(update: Update, ctx, force=False):
+    msg = await update.effective_message.reply_text("⏳ Revisando tu watchlist…")
+    last = [0.0]
+
+    async def progress(done, total, stage):
+        if time.monotonic() - last[0] < 2.5 and done != total:
+            return
+        last[0] = time.monotonic()
+        try:
+            await msg.edit_text(f"⏳ {stage}: {done}/{total}")
+        except Exception:
+            pass
+
+    try:
+        items = await svc(ctx).sync(update.effective_chat.id, force, progress)
+    except NeedUser:
+        await msg.edit_text("Primero dime tu usuario de Letterboxd: /usuario nombre")
+        return None, msg
+    except LetterboxdError as e:
+        await msg.edit_text(f"⚠️ {e}")
+        return None, msg
+    if not items:
+        await msg.edit_text("Tu watchlist está vacía o es privada. "
+                            "Si es privada, mándame el export de Letterboxd.")
+        return None, msg
+    return items, msg
+
+
+# ---------------- comandos ----------------
+@guarded
+async def cmd_start(update: Update, ctx):
+    svc(ctx).user(update.effective_chat.id)
+    await update.effective_message.reply_text(HELP, parse_mode=ParseMode.HTML)
+
+
+@guarded
+async def cmd_usuario(update: Update, ctx):
+    if not ctx.args:
+        u = svc(ctx).user(update.effective_chat.id)
+        await update.effective_message.reply_text(
+            f"Usuario actual: {u['lb_user'] or '(ninguno)'}\nUso: /usuario nombre")
+        return
+    name = ctx.args[0].strip().strip("@").rstrip("/").split("/")[-1].lower()
+    svc(ctx).db.update_user(update.effective_chat.id, lb_user=name, source="lb")
+    items, msg = await run_sync(update, ctx)
+    if items is None:
+        return
+    mine = svc(ctx).user(update.effective_chat.id)["providers"]
+    tail = "Ahora usa /disponibles." if mine else "Ahora marca lo que pagas con /plataformas."
+    await msg.edit_text(f"✅ {len(items)} pelis en la watchlist de {name}. {tail}")
+
+
+async def provider_list(ctx, region: str) -> list[str]:
+    cache = ctx.application.bot_data.setdefault("providers", {})
+    if region not in cache or time.time() - cache[region][0] > 86400:
+        cache[region] = (time.time(), await svc(ctx).tmdb.region_providers(region))
+    return cache[region][1]
+
+
+def providers_keyboard(all_names: list[str], mine: list[str]) -> InlineKeyboardMarkup:
+    top = all_names[:TOP_PROVIDERS]
+    # las que ya pagas siempre visibles, aunque no estén entre las más populares
+    names = top + [n for n in mine if n not in top and n in all_names]
+    rows, row = [], []
+    for n in names:
+        idx = all_names.index(n)
+        row.append(InlineKeyboardButton(("✅ " if n in mine else "") + n, callback_data=f"p:{idx}"))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    rows.append([InlineKeyboardButton("✔️ Listo", callback_data="p:done")])
+    return InlineKeyboardMarkup(rows)
+
+
+@guarded
+async def cmd_plataformas(update: Update, ctx):
+    u = svc(ctx).user(update.effective_chat.id)
+    names = await provider_list(ctx, u["region"])
+    await update.effective_message.reply_text(
+        "Marca las plataformas que pagas:", reply_markup=providers_keyboard(names, u["providers"]))
+
+
+@guarded
+async def cmd_plataforma(update: Update, ctx):
+    q = " ".join(ctx.args).strip().lower()
+    if not q:
+        await update.effective_message.reply_text("Uso: /plataforma filmin")
+        return
+    u = svc(ctx).user(update.effective_chat.id)
+    names = await provider_list(ctx, u["region"])
+    hits = [n for n in names if q in n.lower()][:12]
+    if not hits:
+        await update.effective_message.reply_text("No encuentro ninguna plataforma con ese nombre.")
+        return
+    kb = [[InlineKeyboardButton(("✅ " if n in u["providers"] else "") + n,
+                                callback_data=f"p:{names.index(n)}:s")] for n in hits]
+    await update.effective_message.reply_text("Toca para añadir/quitar:",
+                                              reply_markup=InlineKeyboardMarkup(kb))
+
+
+@guarded
+async def on_provider_button(update: Update, ctx):
+    q = update.callback_query
+    cid = update.effective_chat.id
+    u = svc(ctx).user(cid)
+    names = await provider_list(ctx, u["region"])
+    parts = q.data.split(":")
+    if parts[1] == "done":
+        await q.answer()
+        mine = u["providers"]
+        await q.edit_message_text(
+            "Plataformas guardadas: " + (", ".join(mine) if mine else "ninguna") +
+            ("\n\nUsa /disponibles para ver qué puedes ver." if mine else ""))
+        return
+    idx = int(parts[1])
+    if idx >= len(names):
+        await q.answer("Lista desactualizada, vuelve a abrir /plataformas")
+        return
+    name = names[idx]
+    mine = set(u["providers"])
+    mine ^= {name}
+    svc(ctx).db.update_user(cid, providers=list(mine))
+    await q.answer(("Añadida: " if name in mine else "Quitada: ") + name)
+    mine = sorted(mine)
+    if len(parts) > 2:  # teclado de búsqueda
+        kb = [[InlineKeyboardButton(("✅ " if b.text.removeprefix("✅ ") in mine else "")
+                                    + b.text.removeprefix("✅ "), callback_data=b.callback_data)]
+              for r in q.message.reply_markup.inline_keyboard for b in r]
+        await q.edit_message_reply_markup(InlineKeyboardMarkup(kb))
+    else:
+        await q.edit_message_reply_markup(providers_keyboard(names, mine))
+
+
+@guarded
+async def cmd_disponibles(update: Update, ctx):
+    cid = update.effective_chat.id
+    mine = svc(ctx).user(cid)["providers"]
+    if not mine:
+        await update.effective_message.reply_text("Primero marca lo que pagas con /plataformas.")
+        return
+    items, msg = await run_sync(update, ctx)
+    if items is None:
+        return
+    by = Service.available(items, mine)
+    n_avail = len({it.key for lst in by.values() for it in lst})
+    elsewhere = sum(1 for it in items if it.flatrate and not set(it.flatrate) & set(mine))
+    lines = [f"🎬 <b>{n_avail}</b> de {len(items)} pelis de tu watchlist están en lo que pagas\n"]
+    for p, lst in by.items():
+        lines.append(f"<b>{esc(p)}</b> · {len(lst)}")
+        lines += [film_line(it) for it in lst]
+        lines.append("")
+    free = [it for it in items if it.free and not set(it.flatrate) & set(mine)]
+    if free:
+        lines.append(f"🆓 <b>Gratis</b> · {len(free)}")
+        lines += [film_line(it, f" — {esc(', '.join(it.free))}") for it in free]
+        lines.append("")
+    if elsewhere:
+        lines.append(f"Otras {elsewhere} están en plataformas que no pagas → /ranking")
+    await send_long(msg, cid, ctx.bot, "\n".join(lines))
+
+
+@guarded
+async def cmd_ranking(update: Update, ctx):
+    cid = update.effective_chat.id
+    mine = svc(ctx).user(cid)["providers"]
+    items, msg = await run_sync(update, ctx)
+    if items is None:
+        return
+    rank = Service.ranking(items)
+    covered = sum(1 for it in items if it.flatrate)
+    lines = [f"📊 <b>Plataformas por pelis de tu watchlist</b>",
+             f"{covered} de {len(items)} están en alguna plataforma de suscripción.\n"]
+    for i, (p, n) in enumerate(rank[:15], 1):
+        lines.append(f"{i}. {'✅ ' if p in mine else ''}{esc(p)} — {n}")
+    if mine:
+        lines.append("\n<b>Lo que pagas</b> (pelis que solo tienes ahí):")
+        excl = Service.exclusives(items, mine)
+        for p in sorted(mine, key=lambda p: excl[p]):
+            total = dict(rank).get(p, 0)
+            note = " → podrías darla de baja sin perder nada" if excl[p] == 0 else ""
+            lines.append(f"• {esc(p)}: {total} en total, {excl[p]} exclusivas{note}")
+        best_missing = next(((p, n) for p, n in rank if p not in mine), None)
+        if best_missing:
+            p, n = best_missing
+            extra = sum(1 for it in items if p in it.flatrate and not set(it.flatrate) & set(mine))
+            lines.append(f"\n💡 Si añadieras <b>{esc(p)}</b> ganarías {extra} pelis nuevas.")
+    await send_long(msg, cid, ctx.bot, "\n".join(lines))
+
+
+@guarded
+async def cmd_actualizar(update: Update, ctx):
+    items, msg = await run_sync(update, ctx, force=True)
+    if items is not None:
+        await msg.edit_text(f"✅ Actualizado: {len(items)} pelis. Usa /disponibles.")
+
+
+@guarded
+async def cmd_avisos(update: Update, ctx):
+    cid = update.effective_chat.id
+    arg = (ctx.args[0].lower() if ctx.args else "")
+    if arg in ("on", "off"):
+        svc(ctx).db.update_user(cid, notify=int(arg == "on"))
+    on = svc(ctx).user(cid)["notify"]
+    await update.effective_message.reply_text(
+        f"Avisos diarios: {'activados' if on else 'desactivados'} (a las {CHECK_TIME}). "
+        "Cambia con /avisos on|off")
+
+
+@guarded
+async def on_document(update: Update, ctx):
+    doc = update.effective_message.document
+    if not doc.file_name.lower().endswith((".zip", ".csv")):
+        return
+    msg = await update.effective_message.reply_text("⏳ Importando export de Letterboxd…")
+    data = bytes(await (await doc.get_file()).download_as_bytearray())
+    last = [0.0]
+
+    async def progress(done, total, stage):
+        if time.monotonic() - last[0] > 2.5 or done == total:
+            last[0] = time.monotonic()
+            try:
+                await msg.edit_text(f"⏳ {stage}: {done}/{total}")
+            except Exception:
+                pass
+
+    try:
+        n = await svc(ctx).import_export(update.effective_chat.id, data, progress)
+    except (ValueError, KeyError) as e:
+        await msg.edit_text(f"⚠️ {e}")
+        return
+    await msg.edit_text(f"✅ Importadas {n} pelis. Usa /disponibles.\n"
+                        "(Para volver a leerla de la web usa /usuario nombre.)")
+
+
+# ---------------- aviso diario ----------------
+async def daily_check(ctx: ContextTypes.DEFAULT_TYPE):
+    s = svc(ctx)
+    for cid in s.db.all_users():
+        if ALLOWED and cid not in ALLOWED:
+            continue
+        u = s.user(cid)
+        if not u["notify"] or not u["providers"] or (u["source"] == "lb" and not u["lb_user"]):
+            continue
+        try:
+            items = await s.sync(cid)
+            arrivals, departures = s.changes(cid, items)
+        except Exception:
+            log.exception("Fallo en el aviso diario de %s", cid)
+            continue
+        if not arrivals and not departures:
+            continue
+        lines = ["🔔 <b>Novedades en tu watchlist</b>\n"]
+        if arrivals:
+            lines.append("➕ <b>Llegan</b>")
+            lines += [film_line(it, f" — {esc(p)}") for it, p in arrivals]
+            lines.append("")
+        if departures:
+            lines.append("➖ <b>Se van</b>")
+            lines += [film_line(it, f" — {esc(p)}") for it, p in departures]
+        await send_long(None, cid, ctx.bot, "\n".join(lines))
+
+
+async def post_init(app: Application):
+    client = httpx.AsyncClient(timeout=25, follow_redirects=True)
+    app.bot_data["http"] = client
+    app.bot_data["svc"] = Service(DB(DB_PATH), Letterboxd(client),
+                                  TMDB(client, TMDB_KEY, LANGUAGE), REGION)
+    await app.bot.set_my_commands([
+        ("disponibles", "Qué puedo ver con lo que pago"),
+        ("ranking", "Qué plataforma cubre más"),
+        ("plataformas", "Elegir plataformas que pago"),
+        ("usuario", "Usuario de Letterboxd"),
+        ("actualizar", "Recargar todo"),
+        ("avisos", "Aviso diario on/off"),
+        ("ayuda", "Ayuda"),
+    ])
+    h, m = map(int, CHECK_TIME.split(":"))
+    app.job_queue.run_daily(daily_check, dt.time(h, m, tzinfo=TZ), name="daily")
+    log.info("Bot listo. Región %s, aviso diario a las %s", REGION, CHECK_TIME)
+
+
+async def post_shutdown(app: Application):
+    await app.bot_data["http"].aclose()
+
+
+def main():
+    app = (ApplicationBuilder().token(TOKEN)
+           .post_init(post_init).post_shutdown(post_shutdown).build())
+    app.add_handler(CommandHandler(["start", "ayuda", "help"], cmd_start))
+    app.add_handler(CommandHandler("usuario", cmd_usuario))
+    app.add_handler(CommandHandler("plataformas", cmd_plataformas))
+    app.add_handler(CommandHandler("plataforma", cmd_plataforma))
+    app.add_handler(CommandHandler("disponibles", cmd_disponibles))
+    app.add_handler(CommandHandler("ranking", cmd_ranking))
+    app.add_handler(CommandHandler("actualizar", cmd_actualizar))
+    app.add_handler(CommandHandler("avisos", cmd_avisos))
+    app.add_handler(CallbackQueryHandler(on_provider_button, pattern=r"^p:"))
+    app.add_handler(MessageHandler(filters.Document.ALL, on_document))
+    app.run_polling(allowed_updates=Update.ALL_TYPES)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,48 @@
+# Watchlist × plataformas (bot de Telegram)
+
+Cruza tu watchlist de Letterboxd con las plataformas de streaming que pagas y te avisa
+cuando una peli llega o se va de ellas. Los datos de disponibilidad vienen de TMDB,
+que a su vez los obtiene de JustWatch.
+
+## Puesta en marcha
+
+1. **Bot de Telegram**: habla con @BotFather → `/newbot` → copia el token.
+2. **API de TMDB** (gratis): crea una cuenta en themoviedb.org → Ajustes → API →
+   copia la *API Key* o el *API Read Access Token*.
+3. En el servidor:
+   ```bash
+   cp .env.example .env     # rellena TELEGRAM_TOKEN y TMDB_API_KEY
+   docker compose up -d --build
+   docker compose logs -f
+   ```
+4. Escribe `/start` al bot. Para que solo lo uses tú, pon tu chat id en `ALLOWED_CHAT_IDS`
+   (si está configurado y escribes desde otro chat, el bot te dice el id) y reinicia.
+
+Sin Docker: `pip install -r requirements.txt` y `python bot.py` con las variables de `.env`
+exportadas.
+
+## Uso
+
+| Comando | Qué hace |
+|---|---|
+| `/usuario nombre` | Tu usuario de Letterboxd (la watchlist tiene que ser pública) |
+| `/plataformas` | Botones para marcar lo que pagas |
+| `/plataforma texto` | Buscar una plataforma que no salga entre las 30 más populares |
+| `/disponibles` | Pelis de tu watchlist que puedes ver ya, agrupadas por plataforma, más las gratis |
+| `/ranking` | Qué plataformas cubren más de tu watchlist, cuántas exclusivas tiene cada una de las tuyas y qué ganarías añadiendo otra |
+| `/actualizar` | Recarga todo, sin usar la caché |
+| `/avisos on\|off` | Aviso diario (a `CHECK_TIME`) con lo que llega o se va |
+
+Si tu watchlist es privada o Letterboxd bloquea la lectura, mándale al bot el export
+(Letterboxd → Ajustes → Datos → Exportar): vale el `.zip` entero o solo `watchlist.csv`.
+
+## Notas
+
+- Solo cuenta lo incluido en la suscripción (*flatrate*). Alquiler y compra no cuentan.
+  "Gratis" incluye plataformas gratuitas o con anuncios, como RTVE Play o Pluto TV.
+- Las variantes con anuncios ("Netflix Standard with Ads") se agrupan con la plataforma principal.
+  Los canales de Amazon (p. ej. "MUBI Amazon Channel") se tratan como plataformas distintas.
+- La primera carga de una watchlist grande tarda unos minutos, porque hay que abrir cada ficha en
+  Letterboxd para sacar su ID de TMDB. Después queda en caché (`data/bot.db`).
+- TMDB no da fechas de salida, así que "se van" se detecta el día después de que ocurra.
+- El primer aviso diario solo guarda una foto del estado actual; los cambios se notifican a partir del segundo.
