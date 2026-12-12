@@ -28,7 +28,7 @@ exportadas.
 | `/usuario nombre` | Tu usuario de Letterboxd (la watchlist tiene que ser pública) |
 | `/plataformas` | Botones para marcar lo que pagas |
 | `/plataforma texto` | Buscar una plataforma que no salga entre las 30 más populares |
-| `/disponibles` | Pelis de tu watchlist que puedes ver ya, agrupadas por plataforma, más las gratis |
+| `/disponibles` | Pelis de tu watchlist que puedes ver ya, agrupadas por plataforma (incluidas las gratuitas) |
 | `/ranking` | Qué plataformas cubren más de tu watchlist, cuántas exclusivas tiene cada una de las tuyas y qué ganarías añadiendo otra |
 | `/buscar título` | Dónde ver cualquier peli o serie: suscripción, gratis, alquiler y compra, con ✅ en las tuyas. También vale escribir el título sin comando, y puedes añadir el año (`Aftersun 2022`) |
 | `/actualizar` | Recarga todo, sin usar la caché |
@@ -41,7 +41,8 @@ Si tu watchlist es privada o Letterboxd bloquea la lectura, mándale al bot el e
 ## Notas
 
 - Solo cuenta lo incluido en la suscripción (*flatrate*). Alquiler y compra no cuentan.
-  "Gratis" incluye plataformas gratuitas o con anuncios, como RTVE Play o Pluto TV.
+  Las plataformas gratuitas o con anuncios (RTVE Play, Pluto TV…) cuentan siempre como tuyas:
+  salen en `/disponibles`, en la búsqueda y en los avisos sin tener que marcarlas.
 - Las variantes con anuncios ("Netflix Standard with Ads") se agrupan con la plataforma principal.
   Los canales de Amazon (p. ej. "MUBI Amazon Channel") se tratan como plataformas distintas.
 - La primera carga de una watchlist grande tarda unos minutos, porque hay que abrir cada ficha en

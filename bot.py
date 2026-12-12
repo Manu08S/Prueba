@@ -15,7 +15,7 @@ from telegram.ext import (Application, ApplicationBuilder, CallbackQueryHandler,
 
 from db import DB
 from letterboxd import Letterboxd, LetterboxdError
-from service import Item, NeedUser, Service
+from service import FREE, Item, NeedUser, Service
 from tmdb import TMDB
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
@@ -280,28 +280,24 @@ async def on_provider_button(update: Update, ctx):
 @guarded
 async def cmd_disponibles(update: Update, ctx):
     cid = update.effective_chat.id
-    mine = svc(ctx).user(cid)["providers"]
-    if not mine:
-        await update.effective_message.reply_text("Primero marca lo que pagas con /plataformas.")
-        return
     items, msg = await run_sync(update, ctx)
     if items is None:
         return
+    mine = svc(ctx).user(cid)["providers"]
     by = Service.available(items, mine)
     n_avail = len({it.key for lst in by.values() for it in lst})
-    elsewhere = sum(1 for it in items if it.flatrate and not set(it.flatrate) & set(mine))
-    lines = [f"🎬 <b>{n_avail}</b> de {len(items)} pelis de tu watchlist están en lo que pagas\n"]
+    elsewhere = sum(1 for it in items
+                    if it.flatrate and not set(it.flatrate) & set(mine) and not it.free)
+    lines = [f"🎬 <b>{n_avail}</b> de {len(items)} pelis de tu watchlist las puedes ver ya\n"]
     for p, lst in by.items():
-        lines.append(f"<b>{esc(p)}</b> · {len(lst)}")
+        icon = "🆓 " if p.endswith(FREE) else ""
+        lines.append(f"{icon}<b>{esc(p)}</b> · {len(lst)}")
         lines += [film_line(it) for it in lst]
-        lines.append("")
-    free = [it for it in items if it.free and not set(it.flatrate) & set(mine)]
-    if free:
-        lines.append(f"🆓 <b>Gratis</b> · {len(free)}")
-        lines += [film_line(it, f" — {esc(', '.join(it.free))}") for it in free]
         lines.append("")
     if elsewhere:
         lines.append(f"Otras {elsewhere} están en plataformas que no pagas → /ranking")
+    if not mine:
+        lines.append("\nMarca lo que pagas con /plataformas para ver también esas.")
     await send_long(msg, cid, ctx.bot, "\n".join(lines))
 
 
@@ -313,13 +309,15 @@ async def cmd_ranking(update: Update, ctx):
     if items is None:
         return
     rank = Service.ranking(items)
-    covered = sum(1 for it in items if it.flatrate)
+    covered = sum(1 for it in items if it.flatrate or it.free)
+    n_free = sum(1 for it in items if it.free)
     lines = [f"📊 <b>Plataformas por pelis de tu watchlist</b>",
-             f"{covered} de {len(items)} están en alguna plataforma de suscripción.\n"]
+             f"{covered} de {len(items)} están en streaming"
+             + (f", {n_free} de ellas gratis 🆓" if n_free else "") + ".\n"]
     for i, (p, n) in enumerate(rank[:15], 1):
         lines.append(f"{i}. {'✅ ' if p in mine else ''}{esc(p)} — {n}")
     if mine:
-        lines.append("\n<b>Lo que pagas</b> (pelis que solo tienes ahí):")
+        lines.append("\n<b>Lo que pagas</b> (pelis que solo tienes ahí, sin contar las gratis):")
         excl = Service.exclusives(items, mine)
         for p in sorted(mine, key=lambda p: excl[p]):
             total = dict(rank).get(p, 0)
@@ -328,7 +326,8 @@ async def cmd_ranking(update: Update, ctx):
         best_missing = next(((p, n) for p, n in rank if p not in mine), None)
         if best_missing:
             p, n = best_missing
-            extra = sum(1 for it in items if p in it.flatrate and not set(it.flatrate) & set(mine))
+            extra = sum(1 for it in items
+                        if p in it.flatrate and not set(it.flatrate) & set(mine) and not it.free)
             lines.append(f"\n💡 Si añadieras <b>{esc(p)}</b> ganarías {extra} pelis nuevas.")
     await send_long(msg, cid, ctx.bot, "\n".join(lines))
 
@@ -402,21 +401,24 @@ async def on_document(update: Update, ctx):
 
 # ---------------- buscar una peli ----------------
 def where_to_watch(title: str, year: str, kind: str, d: dict, mine: list[str]) -> str:
-    def fmt(names):
+    def fmt(names, all_mine=False):
         names = sorted(names, key=lambda n: n not in mine)  # las tuyas primero
-        return ", ".join(("✅ " if n in mine else "") + esc(n) for n in names)
+        return ", ".join(("✅ " if all_mine or n in mine else "") + esc(n) for n in names)
 
     tipo = "📺" if kind == "tv" else "🎬"
     lines = [f"{tipo} <b>{esc(title)}</b>" + (f" ({year})" if year else "")]
-    if d["flatrate"]:
-        have = [n for n in d["flatrate"] if n in mine]
-        lines.append(("\n🎉 <b>Puedes verla ya</b> en " + ", ".join(map(esc, have))) if have
-                     else "\nNo está en ninguna de tus plataformas.")
-        lines.append(f"\n<b>Suscripción:</b> {fmt(d['flatrate'])}")
+    have = [n for n in d["flatrate"] if n in mine] + [n + FREE for n in d["free"]]
+    if have:
+        lines.append("\n🎉 <b>Puedes verla ya</b> en " + ", ".join(map(esc, have)))
+    elif d["flatrate"]:
+        lines.append("\nNo está en ninguna de tus plataformas.")
     else:
-        lines.append("\nNo está en ninguna plataforma de suscripción en España.")
+        lines.append("\nNo está en ninguna plataforma de streaming en España.")
+    lines.append("")
+    if d["flatrate"]:
+        lines.append(f"<b>Suscripción:</b> {fmt(d['flatrate'])}")
     if d["free"]:
-        lines.append(f"<b>Gratis:</b> {fmt(d['free'])}")
+        lines.append(f"<b>Gratis:</b> {fmt(d['free'], all_mine=True)}")
     if d["rent"]:
         lines.append(f"<b>Alquiler:</b> {fmt(d['rent'])}")
     if d["buy"]:

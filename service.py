@@ -15,6 +15,9 @@ from tmdb import TMDB
 log = logging.getLogger(__name__)
 
 
+FREE = " (gratis)"
+
+
 class NeedUser(Exception):
     pass
 
@@ -149,6 +152,7 @@ class Service:
         return len(keys)
 
     # ---------- análisis ----------
+    # Las plataformas gratuitas (RTVE Play, Pluto TV…) cuentan siempre como tuyas.
     @staticmethod
     def available(items: list[Item], mine: list[str]) -> dict[str, list[Item]]:
         by = defaultdict(list)
@@ -156,6 +160,8 @@ class Service:
             for p in it.flatrate:
                 if p in mine:
                     by[p].append(it)
+            for p in it.free:
+                by[p + FREE].append(it)
         return dict(sorted(by.items(), key=lambda kv: -len(kv[1])))
 
     @staticmethod
@@ -165,26 +171,31 @@ class Service:
 
     @staticmethod
     def exclusives(items: list[Item], mine: list[str]) -> dict[str, int]:
-        """Pelis que solo puedes ver en esa plataforma entre las que pagas."""
+        """Pelis que solo puedes ver en esa plataforma entre las que pagas (y no gratis)."""
         out = {p: 0 for p in mine}
         for it in items:
             have = [p for p in it.flatrate if p in mine]
-            if len(have) == 1:
+            if len(have) == 1 and not it.free:
                 out[have[0]] += 1
         return out
 
     def changes(self, chat_id: int, items: list[Item]):
-        """Compara con la última foto. Devuelve (llegadas, salidas) en tus plataformas."""
+        """Compara con la última foto. Devuelve (llegadas, salidas) en tus plataformas
+        y en las gratuitas."""
         u = self.user(chat_id)
         mine = set(u["providers"])
-        new = {(it.key, p) for it in items for p in it.flatrate}
+        new = {(it.key, p) for it in items for p in it.flatrate} | \
+              {(it.key, p + FREE) for it in items for p in it.free}
         old = self.db.snapshot(chat_id)
         self.db.set_snapshot(chat_id, new)
         if not u["snap_init"]:
             self.db.update_user(chat_id, snap_init=1)
             return [], []
+        # Fotos antiguas sin gratuitas: no avisar de todas las gratis de golpe
+        old_has_free = any(p.endswith(FREE) for _, p in old)
+        relevant = lambda p: p in mine or (p.endswith(FREE) and old_has_free)
         by_key = {it.key: it for it in items}
-        arrivals = [(by_key[k], p) for k, p in sorted(new - old) if p in mine]
+        arrivals = [(by_key[k], p) for k, p in sorted(new - old) if relevant(p)]
         departures = [(by_key[k], p) for k, p in sorted(old - new)
-                      if p in mine and k in by_key]
+                      if relevant(p) and k in by_key]
         return arrivals, departures
