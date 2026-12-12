@@ -32,7 +32,8 @@ exportadas.
 | `/ranking` | Qué plataformas cubren más de tu watchlist, cuántas exclusivas tiene cada una de las tuyas y qué ganarías añadiendo otra |
 | `/buscar título` | Dónde ver cualquier peli o serie: suscripción, gratis, alquiler y compra, con ✅ en las tuyas. También vale escribir el título sin comando, y puedes añadir el año (`Aftersun 2022`) |
 | `/actualizar` | Recarga todo, sin usar la caché |
-| `/avisos on\|off` | Aviso diario (a `CHECK_TIME`) con lo que llega o se va |
+| `/avisos 21:30` / `/avisos on\|off` | Aviso diario con lo que llega o se va de tus plataformas, a la hora que elijas (por defecto `CHECK_TIME`) |
+| `/limpio on\|off` | Modo limpio (activado por defecto): al escribir algo nuevo se borra la conversación anterior. Los avisos diarios no se borran |
 
 Si tu watchlist es privada o Letterboxd bloquea la lectura, mándale al bot el export
 (Letterboxd → Ajustes → Datos → Exportar): vale el `.zip` entero o solo `watchlist.csv`.

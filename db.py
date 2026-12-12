@@ -50,6 +50,12 @@ class DB:
         self.c = sqlite3.connect(path, check_same_thread=False)
         self.c.row_factory = sqlite3.Row
         self.c.executescript(SCHEMA)
+        # migraciones de columnas añadidas después
+        for col in ("clean INTEGER DEFAULT 1", "notify_time TEXT"):
+            try:
+                self.c.execute(f"ALTER TABLE users ADD COLUMN {col}")
+            except sqlite3.OperationalError:
+                pass
         self.c.commit()
 
     # --- usuarios ---

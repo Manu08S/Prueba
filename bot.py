@@ -1,15 +1,17 @@
 import datetime as dt
 import html
+import re
 import logging
 import os
 import time
+from contextvars import ContextVar
 from zoneinfo import ZoneInfo
 
 import httpx
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.ext import (Application, ApplicationBuilder, CallbackQueryHandler,
-                          CommandHandler, ContextTypes, MessageHandler, filters)
+                          CommandHandler, ContextTypes, ExtBot, MessageHandler, filters)
 
 from db import DB
 from letterboxd import Letterboxd, LetterboxdError
@@ -42,7 +44,8 @@ HELP = (
     "/buscar <i>título</i> — dónde ver cualquier peli o serie "
     "(o escríbeme el título directamente)\n"
     "/actualizar — fuerza a recargar todo\n"
-    "/avisos on|off — aviso diario de pelis que llegan o se van\n\n"
+    "/avisos <i>hora</i>|on|off — aviso diario de pelis que llegan o se van (p. ej. /avisos 21:30)\n"
+    "/limpio on|off — borrar la conversación anterior al escribir algo nuevo\n\n"
     "¿Watchlist privada o Letterboxd da problemas? Mándame el export "
     "(Letterboxd → Ajustes → Datos → Exportar) como .zip o watchlist.csv."
 )
@@ -50,6 +53,34 @@ HELP = (
 
 def svc(ctx: ContextTypes.DEFAULT_TYPE) -> Service:
     return ctx.application.bot_data["svc"]
+
+
+# ---------------- modo limpio ----------------
+# Cada "intercambio" es tu mensaje + las respuestas del bot. Al empezar uno nuevo,
+# se borra el anterior. Los avisos diarios no pertenecen a ninguno y no se borran.
+CURRENT: ContextVar[list[int] | None] = ContextVar("exchange", default=None)
+
+
+class TrackingBot(ExtBot):
+    async def send_message(self, *args, **kwargs):
+        msg = await super().send_message(*args, **kwargs)
+        cur = CURRENT.get()
+        if cur is not None:
+            cur.append(msg.message_id)
+        return msg
+
+
+async def delete_quietly(bot, chat_id: int, ids: list[int]):
+    if not ids:
+        return
+    try:
+        await bot.delete_messages(chat_id, ids)
+    except Exception:  # p. ej. alguno tiene más de 48 h: probar de uno en uno
+        for i in ids:
+            try:
+                await bot.delete_message(chat_id, i)
+            except Exception:
+                pass
 
 
 def guarded(fn):
@@ -60,7 +91,22 @@ def guarded(fn):
                 await update.effective_message.reply_text(
                     f"Bot privado. Tu chat id es {cid} (añádelo a ALLOWED_CHAT_IDS).")
             return
-        return await fn(update, ctx)
+        if not ctx.application.job_queue.get_jobs_by_name(f"avisos-{cid}"):
+            schedule_user(ctx.application, cid)
+        exchanges = ctx.application.bot_data.setdefault("exchanges", {})
+        if update.callback_query:  # un botón sigue dentro del intercambio actual
+            cur = exchanges.setdefault(cid, [])
+        else:
+            prev = exchanges.pop(cid, [])
+            if svc(ctx).user(cid).get("clean", 1):
+                await delete_quietly(ctx.bot, cid, prev)
+            cur = [update.effective_message.message_id]
+            exchanges[cid] = cur
+        token = CURRENT.set(cur)
+        try:
+            return await fn(update, ctx)
+        finally:
+            CURRENT.reset(token)
     return wrapper
 
 
@@ -300,10 +346,32 @@ async def cmd_avisos(update: Update, ctx):
     arg = (ctx.args[0].lower() if ctx.args else "")
     if arg in ("on", "off"):
         svc(ctx).db.update_user(cid, notify=int(arg == "on"))
-    on = svc(ctx).user(cid)["notify"]
+    elif arg:
+        hhmm = parse_time(arg)
+        if not hhmm:
+            await update.effective_message.reply_text(
+                "No entiendo esa hora. Ejemplos: /avisos 21:30 · /avisos 9 · /avisos off")
+            return
+        svc(ctx).db.update_user(cid, notify=1, notify_time=hhmm)
+    schedule_user(ctx.application, cid)
+    u = svc(ctx).user(cid)
+    estado = f"activados, a las {user_time(u)}" if u["notify"] else "desactivados"
     await update.effective_message.reply_text(
-        f"Avisos diarios: {'activados' if on else 'desactivados'} (a las {CHECK_TIME}). "
-        "Cambia con /avisos on|off")
+        f"🔔 Avisos diarios {estado}.\n\n"
+        "Cambia la hora con /avisos 21:30, o actívalos y desactívalos con /avisos on|off")
+
+
+@guarded
+async def cmd_limpio(update: Update, ctx):
+    cid = update.effective_chat.id
+    arg = (ctx.args[0].lower() if ctx.args else "")
+    if arg in ("on", "off"):
+        svc(ctx).db.update_user(cid, clean=int(arg == "on"))
+    on = svc(ctx).user(cid).get("clean", 1)
+    await update.effective_message.reply_text(
+        f"Modo limpio: {'activado' if on else 'desactivado'}. "
+        + ("Al escribir algo nuevo borro lo anterior (los avisos diarios se quedan). "
+           if on else "") + "Cambia con /limpio on|off")
 
 
 @guarded
@@ -414,31 +482,54 @@ async def on_search_button(update: Update, ctx):
 
 
 # ---------------- aviso diario ----------------
-async def daily_check(ctx: ContextTypes.DEFAULT_TYPE):
-    s = svc(ctx)
-    for cid in s.db.all_users():
-        if ALLOWED and cid not in ALLOWED:
-            continue
-        u = s.user(cid)
-        if not u["notify"] or not u["providers"] or (u["source"] == "lb" and not u["lb_user"]):
-            continue
-        try:
-            items = await s.sync(cid)
-            arrivals, departures = s.changes(cid, items)
-        except Exception:
-            log.exception("Fallo en el aviso diario de %s", cid)
-            continue
-        if not arrivals and not departures:
-            continue
-        lines = ["🔔 <b>Novedades en tu watchlist</b>\n"]
-        if arrivals:
-            lines.append("➕ <b>Llegan</b>")
-            lines += [film_line(it, f" — {esc(p)}") for it, p in arrivals]
-            lines.append("")
-        if departures:
-            lines.append("➖ <b>Se van</b>")
-            lines += [film_line(it, f" — {esc(p)}") for it, p in departures]
-        await send_long(None, cid, ctx.bot, "\n".join(lines))
+def parse_time(text: str) -> str | None:
+    m = re.fullmatch(r"(\d{1,2})(?:[:.h](\d{2}))?h?", text.strip().lower())
+    if not m:
+        return None
+    h, mi = int(m.group(1)), int(m.group(2) or 0)
+    return f"{h:02d}:{mi:02d}" if h < 24 and mi < 60 else None
+
+
+def user_time(u: dict) -> str:
+    return u.get("notify_time") or CHECK_TIME
+
+
+def schedule_user(app: Application, cid: int):
+    """(Re)programa el aviso diario de un usuario a su hora."""
+    name = f"avisos-{cid}"
+    for job in app.job_queue.get_jobs_by_name(name):
+        job.schedule_removal()
+    u = app.bot_data["svc"].user(cid)
+    if not u["notify"]:
+        return
+    h, m = map(int, user_time(u).split(":"))
+    app.job_queue.run_daily(user_check, dt.time(h, m, tzinfo=TZ), chat_id=cid, name=name)
+
+
+async def user_check(ctx: ContextTypes.DEFAULT_TYPE):
+    s, cid = svc(ctx), ctx.job.chat_id
+    if ALLOWED and cid not in ALLOWED:
+        return
+    u = s.user(cid)
+    if not u["notify"] or not u["providers"] or (u["source"] == "lb" and not u["lb_user"]):
+        return
+    try:
+        items = await s.sync(cid)
+        arrivals, departures = s.changes(cid, items)
+    except Exception:
+        log.exception("Fallo en el aviso diario de %s", cid)
+        return
+    if not arrivals and not departures:
+        return
+    lines = ["🔔 <b>Novedades en tu watchlist</b>\n"]
+    if arrivals:
+        lines.append("➕ <b>Llegan</b>")
+        lines += [film_line(it, f" — {esc(p)}") for it, p in arrivals]
+        lines.append("")
+    if departures:
+        lines.append("➖ <b>Se van</b>")
+        lines += [film_line(it, f" — {esc(p)}") for it, p in departures]
+    await send_long(None, cid, ctx.bot, "\n".join(lines))
 
 
 async def post_init(app: Application):
@@ -453,12 +544,13 @@ async def post_init(app: Application):
         ("plataformas", "Elegir plataformas que pago"),
         ("usuario", "Usuario de Letterboxd"),
         ("actualizar", "Recargar todo"),
-        ("avisos", "Aviso diario on/off"),
+        ("avisos", "Hora del aviso diario, on/off"),
+        ("limpio", "Modo limpio on/off"),
         ("ayuda", "Ayuda"),
     ])
-    h, m = map(int, CHECK_TIME.split(":"))
-    app.job_queue.run_daily(daily_check, dt.time(h, m, tzinfo=TZ), name="daily")
-    log.info("Bot listo. Región %s, aviso diario a las %s", REGION, CHECK_TIME)
+    for cid in app.bot_data["svc"].db.all_users():
+        schedule_user(app, cid)
+    log.info("Bot listo. Región %s, aviso diario por defecto a las %s", REGION, CHECK_TIME)
 
 
 async def post_shutdown(app: Application):
@@ -466,7 +558,7 @@ async def post_shutdown(app: Application):
 
 
 def main():
-    app = (ApplicationBuilder().token(TOKEN)
+    app = (ApplicationBuilder().bot(TrackingBot(token=TOKEN))
            .post_init(post_init).post_shutdown(post_shutdown).build())
     app.add_handler(CommandHandler(["start", "ayuda", "help"], cmd_start))
     app.add_handler(CommandHandler("usuario", cmd_usuario))
@@ -476,6 +568,7 @@ def main():
     app.add_handler(CommandHandler("ranking", cmd_ranking))
     app.add_handler(CommandHandler("actualizar", cmd_actualizar))
     app.add_handler(CommandHandler("avisos", cmd_avisos))
+    app.add_handler(CommandHandler("limpio", cmd_limpio))
     app.add_handler(CommandHandler("buscar", cmd_buscar))
     app.add_handler(CallbackQueryHandler(on_provider_button, pattern=r"^p:"))
     app.add_handler(CallbackQueryHandler(on_search_button, pattern=r"^b:"))
