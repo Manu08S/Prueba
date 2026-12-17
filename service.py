@@ -154,7 +154,8 @@ class Service:
         return len(keys)
 
     # ---------- análisis ----------
-    # Las plataformas gratuitas (RTVE Play, Pluto TV…) cuentan siempre como tuyas.
+    # Las plataformas gratuitas (RTVE Play, Pluto TV…) no cuentan como suscripción:
+    # se muestran aparte y se avisa cuando una peli pasa a estar gratis.
     @staticmethod
     def available(items: list[Item], mine: list[str]) -> dict[str, list[Item]]:
         by = defaultdict(list)
@@ -162,8 +163,6 @@ class Service:
             for p in it.flatrate:
                 if p in mine:
                     by[p].append(it)
-            for p in it.free:
-                by[p + FREE].append(it)
         return dict(sorted(by.items(), key=lambda kv: -len(kv[1])))
 
     @staticmethod
@@ -173,17 +172,17 @@ class Service:
 
     @staticmethod
     def exclusives(items: list[Item], mine: list[str]) -> dict[str, int]:
-        """Pelis que solo puedes ver en esa plataforma entre las que pagas (y no gratis)."""
+        """Pelis que solo puedes ver en esa plataforma entre las que pagas."""
         out = {p: 0 for p in mine}
         for it in items:
             have = [p for p in it.flatrate if p in mine]
-            if len(have) == 1 and not it.free:
+            if len(have) == 1:
                 out[have[0]] += 1
         return out
 
     def changes(self, chat_id: int, items: list[Item]):
-        """Compara con la última foto. Devuelve (llegadas, salidas) en tus plataformas
-        y en las gratuitas."""
+        """Compara con la última foto. Devuelve (llegadas, salidas): llegadas a tus
+        plataformas o gratis (p + FREE); salidas solo de tus plataformas."""
         u = self.user(chat_id)
         mine = set(u["providers"])
         new = {(it.key, p) for it in items for p in it.flatrate} | \
@@ -199,5 +198,5 @@ class Service:
         by_key = {it.key: it for it in items}
         arrivals = [(by_key[k], p) for k, p in sorted(new - old) if relevant(p)]
         departures = [(by_key[k], p) for k, p in sorted(old - new)
-                      if relevant(p) and k in by_key]
+                      if p in mine and k in by_key]
         return arrivals, departures
