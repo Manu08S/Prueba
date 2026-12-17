@@ -134,7 +134,7 @@ class Service:
         if (f["tmdb_id"] or -1) > 0:
             a = self.db.availability(f["tmdb_kind"], f["tmdb_id"], region)
             if a:
-                it.flatrate, it.free = keep(a["flatrate"], mine), keep(a["free"], mine)
+                it.flatrate, it.free = keep(a["flatrate"], mine), a["free"]  # gratis: todas
         return it
 
     # ---------- import del export de Letterboxd ----------

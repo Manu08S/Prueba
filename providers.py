@@ -1,7 +1,8 @@
 """Qué plataformas se muestran.
 
 Solo las conocidas en España, para no llenar los resultados de plataformas
-minoritarias (Acontra+, Tivify…). Las que el usuario marque a mano con
+minoritarias (Acontra+, Tivify…). No se aplica a las gratuitas: esas se muestran
+todas, sean conocidas o no. Las que el usuario marque a mano con
 /plataforma se le muestran siempre, aunque no estén en esta lista.
 """
 import os

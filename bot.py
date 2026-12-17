@@ -437,7 +437,7 @@ async def show_title(ctx, chat_id: int, kind: str, tmdb_id: int, others: list[di
     if not d:
         text = "No he podido cargar esa peli."
     else:
-        for cat in ("flatrate", "free", "rent", "buy"):
+        for cat in ("flatrate", "rent", "buy"):  # las gratuitas se muestran todas
             d[cat] = keep(d[cat], u["providers"])
         text = where_to_watch(d["title"], d["year"], kind, d, u["providers"])
         if not u["providers"]:
