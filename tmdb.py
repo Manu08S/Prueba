@@ -54,6 +54,7 @@ class TMDB:
         return {
             "title": d.get("title") or d.get("name") or "?",
             "year": date[:4],
+            "runtime": d.get("runtime") or 0,  # minutos (solo películas)
             "flatrate": names(["flatrate"]),
             "free": names(["free", "ads"]),
             "rent": names(["rent"]),

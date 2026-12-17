@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from db import DB
 from letterboxd import BASE, Letterboxd
 from providers import keep
+from rtve import RTVEChecker, is_rtve
 from tmdb import TMDB
 
 log = logging.getLogger(__name__)
@@ -57,8 +58,9 @@ async def run_limited(items, fn, limit, progress=None, stage=""):
 
 
 class Service:
-    def __init__(self, db: DB, lb: Letterboxd, tmdb: TMDB, region: str, ttl_hours: float = 6):
-        self.db, self.lb, self.tmdb = db, lb, tmdb
+    def __init__(self, db: DB, lb: Letterboxd, tmdb: TMDB, region: str, ttl_hours: float = 6,
+                 rtve: RTVEChecker | None = None):
+        self.db, self.lb, self.tmdb, self.rtve = db, lb, tmdb, rtve
         self.region = region
         self.ttl = ttl_hours * 3600
         self._locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -96,7 +98,7 @@ class Service:
                 force or self._stale(f, region))]
 
             async def refresh(f):
-                d = await self.tmdb.details(f["tmdb_kind"], f["tmdb_id"], region)
+                d = await self.details(f["tmdb_kind"], f["tmdb_id"], region)
                 if d:
                     self.db.upsert_film(f["key"], title=d["title"], year=d["year"])
                     self.db.set_availability(f["tmdb_kind"], f["tmdb_id"], region,
@@ -105,6 +107,19 @@ class Service:
             await run_limited(stale, refresh, 8, progress, "Consultando plataformas")
             mine = u["providers"]
             return [self._item(self.db.film(k), region, mine) for k in keys if self.db.film(k)]
+
+    async def details(self, kind: str, tmdb_id: int, region: str) -> dict | None:
+        """Datos de TMDB, quitando RTVE Play si no es la peli completa."""
+        d = await self.tmdb.details(kind, tmdb_id, region)
+        if d and self.rtve and kind == "movie" and any(is_rtve(p) for p in d["free"]):
+            ok = self.db.rtve_check(tmdb_id, max_age=24 * 3600)
+            if ok is None:
+                ok = await self.rtve.is_full_movie(d["title"], d["year"], d["runtime"])
+                if ok is not None:
+                    self.db.set_rtve_check(tmdb_id, ok)
+            if not ok:  # no es la peli, o no se ha podido comprobar
+                d["free"] = [p for p in d["free"] if not is_rtve(p)]
+        return d
 
     def _needs_resolve(self, key, force):
         f = self.db.film(key)

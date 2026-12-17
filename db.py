@@ -36,6 +36,11 @@ CREATE TABLE IF NOT EXISTS watchlist (
     pos        INTEGER,
     PRIMARY KEY (chat_id, key)
 );
+CREATE TABLE IF NOT EXISTS rtve_check (
+    tmdb_id    INTEGER PRIMARY KEY,
+    ok         INTEGER,
+    updated    REAL
+);
 CREATE TABLE IF NOT EXISTS snapshot (
     chat_id    INTEGER,
     key        TEXT,
@@ -121,6 +126,19 @@ class DB:
         self.c.execute(
             "INSERT OR REPLACE INTO availability VALUES (?,?,?,?,?,?,?)",
             (kind, tmdb_id, region, json.dumps(flatrate), json.dumps(free), link, time.time()))
+        self.c.commit()
+
+    # --- comprobación de RTVE Play ---
+    def rtve_check(self, tmdb_id: int, max_age: float) -> bool | None:
+        row = self.c.execute("SELECT ok, updated FROM rtve_check WHERE tmdb_id=?",
+                             (tmdb_id,)).fetchone()
+        if row and time.time() - row[1] < max_age:
+            return bool(row[0])
+        return None
+
+    def set_rtve_check(self, tmdb_id: int, ok: bool):
+        self.c.execute("INSERT OR REPLACE INTO rtve_check VALUES (?,?,?)",
+                       (tmdb_id, int(ok), time.time()))
         self.c.commit()
 
     # --- snapshot para detectar cambios ---

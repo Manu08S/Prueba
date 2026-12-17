@@ -16,6 +16,7 @@ from telegram.ext import (Application, ApplicationBuilder, CallbackQueryHandler,
 from db import DB
 from letterboxd import Letterboxd, LetterboxdError
 from providers import is_main, keep
+from rtve import RTVEChecker
 from service import FREE, Item, NeedUser, Service
 from tmdb import TMDB
 
@@ -432,7 +433,7 @@ def where_to_watch(title: str, year: str, kind: str, d: dict, mine: list[str]) -
 async def show_title(ctx, chat_id: int, kind: str, tmdb_id: int, others: list[dict], edit=None):
     s = svc(ctx)
     u = s.user(chat_id)
-    d = await s.tmdb.details(kind, tmdb_id, u["region"])
+    d = await s.details(kind, tmdb_id, u["region"])
     if not d:
         text = "No he podido cargar esa peli."
     else:
@@ -547,7 +548,8 @@ async def post_init(app: Application):
     client = httpx.AsyncClient(timeout=25, follow_redirects=True)
     app.bot_data["http"] = client
     app.bot_data["svc"] = Service(DB(DB_PATH), Letterboxd(client),
-                                  TMDB(client, TMDB_KEY, LANGUAGE), REGION)
+                                  TMDB(client, TMDB_KEY, LANGUAGE), REGION,
+                                  rtve=RTVEChecker(client))
     await app.bot.set_my_commands([
         ("disponibles", "Qué puedo ver con lo que pago"),
         ("ranking", "Qué plataforma cubre más"),

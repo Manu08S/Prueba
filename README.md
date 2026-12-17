@@ -54,5 +54,9 @@ Si tu watchlist es privada o Letterboxd bloquea la lectura, mándale al bot el e
   Los canales de Amazon (p. ej. "MUBI Amazon Channel") se tratan como plataformas distintas.
 - La primera carga de una watchlist grande tarda unos minutos, porque hay que abrir cada ficha en
   Letterboxd para sacar su ID de TMDB. Después queda en caché (`data/bot.db`).
+- **RTVE Play**: JustWatch a veces confunde la peli con la presentación de *Historia de nuestro
+  cine* u otro programa con el mismo título. Antes de decir que una peli está gratis en RTVE, el
+  bot busca el enlace en JustWatch y consulta el vídeo en la API de RTVE: solo cuenta si es
+  "Completo" y dura al menos el 80 % de la peli según TMDB. Si no se puede comprobar, no se muestra.
 - TMDB no da fechas de salida, así que "se van" se detecta el día después de que ocurra.
 - El primer aviso diario solo guarda una foto del estado actual; los cambios se notifican a partir del segundo.
