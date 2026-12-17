@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 from db import DB
 from letterboxd import BASE, Letterboxd
+from providers import keep
 from tmdb import TMDB
 
 log = logging.getLogger(__name__)
@@ -102,7 +103,8 @@ class Service:
                                              d["flatrate"], d["free"], d["link"])
 
             await run_limited(stale, refresh, 8, progress, "Consultando plataformas")
-            return [self._item(self.db.film(k), region) for k in keys if self.db.film(k)]
+            mine = u["providers"]
+            return [self._item(self.db.film(k), region, mine) for k in keys if self.db.film(k)]
 
     def _needs_resolve(self, key, force):
         f = self.db.film(key)
@@ -112,12 +114,12 @@ class Service:
         a = self.db.availability(f["tmdb_kind"], f["tmdb_id"], region)
         return not a or time.time() - a["updated"] > self.ttl
 
-    def _item(self, f, region) -> Item:
+    def _item(self, f, region, mine=()) -> Item:
         it = Item(f["key"], f["title"] or f["key"], f["year"] or "", f["url"] or "")
         if (f["tmdb_id"] or -1) > 0:
             a = self.db.availability(f["tmdb_kind"], f["tmdb_id"], region)
             if a:
-                it.flatrate, it.free = a["flatrate"], a["free"]
+                it.flatrate, it.free = keep(a["flatrate"], mine), keep(a["free"], mine)
         return it
 
     # ---------- import del export de Letterboxd ----------

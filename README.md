@@ -40,6 +40,12 @@ Si tu watchlist es privada o Letterboxd bloquea la lectura, mándale al bot el e
 
 ## Notas
 
+- Solo se muestran las plataformas conocidas en España (Netflix, Prime Video, Disney+, Max,
+  Movistar Plus+, Filmin, MUBI, SkyShowtime, Apple TV+, Atresplayer, RTVE Play, Pluto TV…).
+  Las minoritarias (Acontra+, Tivify…) y los canales de Amazon se ocultan. Una que marques tú
+  con `/plataforma` se te muestra siempre. Para añadir más a la lista de todos:
+  `EXTRA_PROVIDERS=Tivify,Acontra Plus` en el `.env`. La lista está en `providers.py`.
+
 - Solo cuenta lo incluido en la suscripción (*flatrate*). Alquiler y compra no cuentan.
   Las plataformas gratuitas o con anuncios (RTVE Play, Pluto TV…) cuentan siempre como tuyas:
   salen en `/disponibles`, en la búsqueda y en los avisos sin tener que marcarlas.

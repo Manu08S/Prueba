@@ -15,6 +15,7 @@ from telegram.ext import (Application, ApplicationBuilder, CallbackQueryHandler,
 
 from db import DB
 from letterboxd import Letterboxd, LetterboxdError
+from providers import is_main, keep
 from service import FREE, Item, NeedUser, Service
 from tmdb import TMDB
 
@@ -202,7 +203,7 @@ async def provider_list(ctx, region: str) -> list[str]:
 
 
 def providers_keyboard(all_names: list[str], mine: list[str]) -> InlineKeyboardMarkup:
-    top = all_names[:TOP_PROVIDERS]
+    top = [n for n in all_names if is_main(n)][:TOP_PROVIDERS]
     # las que ya pagas siempre visibles, aunque no estén entre las más populares
     names = top + [n for n in mine if n not in top and n in all_names]
     rows, row = [], []
@@ -435,6 +436,8 @@ async def show_title(ctx, chat_id: int, kind: str, tmdb_id: int, others: list[di
     if not d:
         text = "No he podido cargar esa peli."
     else:
+        for cat in ("flatrate", "free", "rent", "buy"):
+            d[cat] = keep(d[cat], u["providers"])
         text = where_to_watch(d["title"], d["year"], kind, d, u["providers"])
         if not u["providers"]:
             text += "\n\n(Marca lo que pagas con /plataformas para ver ✅ en las tuyas.)"
